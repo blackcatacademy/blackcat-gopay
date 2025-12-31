@@ -15,24 +15,25 @@ use BlackCat\Database\Packages\Tenants\TenantsModule;
 use BlackCat\Database\Packages\Users\UsersModule;
 use BlackCat\GoPay\GoPayAdapter;
 use BlackCat\GoPay\PaymentGatewayInterface;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunClassInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 use Psr\SimpleCache\CacheInterface;
 
 /**
- * Requires a real DB (MySQL/Postgres); skipped unless DB_DSN is provided.
- *
- * @runInSeparateProcess
- * @preserveGlobalState disabled
+ * Requires a real DB (MySQL/Postgres); fails if a DB is not reachable.
  */
+#[RunClassInSeparateProcess]
+#[PreserveGlobalState(false)]
 final class GoPayAdapterIntegrationTest extends TestCase
 {
     public function testCreatePaymentIsIdempotentAndWritesWebhookDedupe(): void
     {
-        $db = $this->initDbOrSkip();
+        $db = $this->initDbOrFail();
         $dialect = $db->dialect();
 
-        if ($dialect->isPostgres()) {
+        if ($dialect->isPg()) {
             try {
                 $db->exec('CREATE EXTENSION IF NOT EXISTS pgcrypto;');
             } catch (\Throwable) {
@@ -77,12 +78,14 @@ final class GoPayAdapterIntegrationTest extends TestCase
         };
 
         $cache = new class implements CacheInterface {
+            /** @var array<string,mixed> */
             private array $data = [];
             public function get(string $key, mixed $default = null): mixed { return $this->data[$key] ?? $default; }
             public function set(string $key, mixed $value, null|int|\DateInterval $ttl = null): bool { $this->data[$key] = $value; return true; }
             public function delete(string $key): bool { unset($this->data[$key]); return true; }
             public function clear(): bool { $this->data = []; return true; }
             public function getMultiple(iterable $keys, mixed $default = null): iterable { foreach ($keys as $k) { yield $k => $this->get((string)$k, $default); } }
+            /** @param iterable<string,mixed> $values */
             public function setMultiple(iterable $values, null|int|\DateInterval $ttl = null): bool { foreach ($values as $k => $v) { $this->set((string)$k, $v, $ttl); } return true; }
             public function deleteMultiple(iterable $keys): bool { foreach ($keys as $k) { $this->delete((string)$k); } return true; }
             public function has(string $key): bool { return array_key_exists($key, $this->data); }
@@ -114,15 +117,17 @@ final class GoPayAdapterIntegrationTest extends TestCase
         self::assertSame('done', $notify2['action']);
 
         $webhooks = new PaymentWebhookRepository($db);
-        $row = $webhooks->getByPayloadHash(hash('sha256', json_encode(['state' => 'PAID'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)), false);
+        $json = json_encode(['state' => 'PAID'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        self::assertIsString($json);
+        $row = $webhooks->getByPayloadHash(hash('sha256', $json), false);
         self::assertIsArray($row);
     }
 
-    private function initDbOrSkip(): Database
+    private function initDbOrFail(): Database
     {
         $dsn = (string)(getenv('DB_DSN') ?: '');
         if ($dsn === '') {
-            self::markTestSkipped('Set DB_DSN to run integration tests.');
+            self::fail('Integration tests require a real DB. Set DB_DSN/DB_USER/DB_PASSWORD (use a disposable test database).');
         }
 
         Database::init([
@@ -197,4 +202,3 @@ final class GoPayAdapterIntegrationTest extends TestCase
         }
     }
 }
-

@@ -8,7 +8,7 @@ interface PaymentGatewayInterface
 {
     /**
      * Create payment using gateway payload. Return whatever underlying SDK returns (object/array).
-     * @param array $payload
+     * @param array<string,mixed> $payload
      * @return mixed
      */
     public function createPayment(array $payload);
@@ -23,9 +23,8 @@ interface PaymentGatewayInterface
     /**
      * Refund payment. $args is delegated to underlying SDK (amount in smallest unit etc.).
      * @param string $gatewayPaymentId
-     * @param array $args
+     * @param array<string,mixed> $args
      * @return mixed
      */
     public function refundPayment(string $gatewayPaymentId, array $args);
 }
-

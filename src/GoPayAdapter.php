@@ -23,18 +23,18 @@ final class GoPayAdapter
     private readonly IdempotencyKeyRepository $idempotency;
     private readonly PaymentWebhookRepository $webhooks;
 
-    private int $reservationTtlSec = 900; // 15 minutes default
     private bool $allowCreate = false;
 
     public function __construct(
         private readonly Database $db,
         private readonly PaymentGatewayInterface $gopayClient,
         private readonly LoggerInterface $logger,
-        private readonly ?object $mailer = null,
+        ?object $mailer = null,
         private readonly string $notificationUrl = '',
         private readonly string $returnUrl = '',
         private readonly ?CacheInterface $cache = null,
     ) {
+        unset($mailer);
         $this->orders = new OrderRepository($db);
         $this->orderItems = new OrderItemRepository($db);
         $this->payments = new PaymentRepository($db);
@@ -166,9 +166,9 @@ final class GoPayAdapter
         $items = $this->fetchOrderItemsForPayload($tenantId, $orderId);
         $payload['items'] = array_map(static function (array $it): array {
             return [
-                'name' => $it['title'] ?? 'item',
-                'amount' => (int)round(((float)($it['price_snapshot'] ?? 0.0)) * 100),
-                'count' => (int)($it['qty'] ?? 1),
+                'name' => (string)$it['title'],
+                'amount' => (int)round(((float)$it['price_snapshot']) * 100),
+                'count' => (int)$it['qty'],
             ];
         }, $items);
 
@@ -427,6 +427,9 @@ final class GoPayAdapter
         return ['action' => $action];
     }
 
+    /**
+     * @return array<string,mixed>
+     */
     public function fetchStatus(string $gopayPaymentId): array
     {
         $statusCacheKey = 'gopay_status_' . substr(hash('sha256', $gopayPaymentId), 0, 32);
@@ -462,6 +465,9 @@ final class GoPayAdapter
         return $out;
     }
 
+    /**
+     * @return array<string,mixed>
+     */
     public function refundPayment(string $gopayPaymentId, float $amount): array
     {
         $amt = (int)round($amount * 100);
@@ -603,6 +609,9 @@ final class GoPayAdapter
         );
     }
 
+    /**
+     * @return array<string,mixed>|null
+     */
     private function waitForIdempotencyResult(string $idempotencyKey, int $tenantId, int $timeoutMs): ?array
     {
         $timeoutMs = max(0, $timeoutMs);
@@ -645,6 +654,9 @@ final class GoPayAdapter
         }
     }
 
+    /**
+     * @return array<string,mixed>
+     */
     private function normalizeGopayResponseToArray(mixed $resp): array
     {
         if (is_array($resp)) return $resp;
@@ -679,6 +691,9 @@ final class GoPayAdapter
         }
     }
 
+    /**
+     * @param array<string,mixed> $context
+     */
     private function logSafe(string $level, string $message, array $context = []): void
     {
         try {
@@ -724,6 +739,9 @@ final class GoPayAdapter
         return 'gopay_idemp_' . md5($tid . '|' . ($this->notificationUrl ?? '') . '|' . ($this->returnUrl ?? '') . '|' . $idempHash);
     }
 
+    /**
+     * @param array<string,mixed> $gopayResponse
+     */
     private function extractGatewayPaymentId(array $gopayResponse): string
     {
         $candidates = [];
@@ -743,6 +761,9 @@ final class GoPayAdapter
         return '';
     }
 
+    /**
+     * @param array<string,mixed> $gopayResponse
+     */
     private function extractRedirectUrl(array $gopayResponse): ?string
     {
         if (isset($gopayResponse[0]) && is_array($gopayResponse[0]) && !empty($gopayResponse[0]['gw_url'])) {
@@ -777,6 +798,10 @@ final class GoPayAdapter
         return null;
     }
 
+    /**
+     * @param array<string,mixed> $a
+     * @return array<string,mixed>
+     */
     private function sanitizeForLog(array $a): array
     {
         unset($a['card_number'], $a['cvv'], $a['payment_method_token']);
@@ -817,4 +842,3 @@ final class GoPayAdapter
         return number_format((float)$v, 2, '.', '');
     }
 }
-

@@ -20,6 +20,7 @@ final class GoPayPaymentException extends \RuntimeException {}
 
 final class GoPaySdkWrapper implements PaymentGatewayInterface
 {
+    /** @var array<string,mixed> */
     private array $cfg;
     private ?object $client = null;
     private CacheInterface $cache;
@@ -34,6 +35,9 @@ final class GoPaySdkWrapper implements PaymentGatewayInterface
         'invalid_scope',
     ];
 
+    /**
+     * @param array<string,mixed> $cfg
+     */
     public function __construct(array $cfg, LoggerInterface $logger, CacheInterface $cache)
     {
         $this->cfg = $cfg;
@@ -88,8 +92,8 @@ final class GoPaySdkWrapper implements PaymentGatewayInterface
 
     /**
      * Build HTTP header array from assoc map to avoid fragile numeric indices.
-     * @param array $assoc e.g. ['Authorization'=>'Bearer x', 'Content-Type'=>'application/json']
-     * @return array ['Key: Value', ...]
+     * @param array<string,mixed> $assoc e.g. ['Authorization'=>'Bearer x', 'Content-Type'=>'application/json']
+     * @return array<int,string> ['Key: Value', ...]
      */
     private function buildHeaders(array $assoc): array
     {
@@ -159,7 +163,7 @@ final class GoPaySdkWrapper implements PaymentGatewayInterface
             // retry: 3 attempts with exponential backoff for transient failures
             $attempts = 3;
             $backoffMs = 200;
-            $lastEx = null;
+            $lastEx = new GoPayTokenException('Unknown error obtaining token');
 
             for ($i = 0; $i < $attempts; $i++) {
                 // Check cache again (someone else might have populated it while we waited for lock)
@@ -267,7 +271,7 @@ final class GoPaySdkWrapper implements PaymentGatewayInterface
                 }
             }
 
-            $ex = $lastEx ?? new GoPayTokenException('Unknown error obtaining token');
+            $ex = $lastEx;
             $this->logSafe('error', 'Failed to obtain GoPay OAuth token after retries', ['phase' => 'getToken', 'exception' => $ex->getMessage()]);
             throw new GoPayTokenException('Failed to obtain GoPay OAuth token: ' . $ex->getMessage());
         } finally {
@@ -290,8 +294,8 @@ final class GoPaySdkWrapper implements PaymentGatewayInterface
     /**
      * Create payment, return assoc array (decoded JSON).
      *
-     * @param array $payload
-     * @return array
+     * @param array<string,mixed> $payload
+     * @return array<string,mixed>
      * @throws \RuntimeException
      */
     public function createPayment(array $payload): array
@@ -309,7 +313,13 @@ final class GoPaySdkWrapper implements PaymentGatewayInterface
         if ($this->client !== null && method_exists($this->client, 'createPayment')) {
             try {
                 $resp = $this->client->createPayment($payload);
-                if (is_object($resp)) $resp = json_decode(json_encode($resp), true);
+                if (is_object($resp)) {
+                    $json = json_encode($resp);
+                    if ($json === false) {
+                        throw new GoPayPaymentException('Failed to encode createPayment SDK response as JSON');
+                    }
+                    $resp = json_decode($json, true);
+                }
                 if (!is_array($resp)) {
                     throw new GoPayPaymentException('Unexpected SDK response type for createPayment');
                 }
@@ -373,6 +383,8 @@ final class GoPaySdkWrapper implements PaymentGatewayInterface
      * Return value is a map:
      *  - status => decoded JSON
      *  - from_cache => bool
+     *
+     * @return array{status: array<string,mixed>, from_cache: bool}
      */
     public function getStatus(string $gatewayPaymentId): array
     {
@@ -396,7 +408,13 @@ final class GoPaySdkWrapper implements PaymentGatewayInterface
         if ($this->client !== null && method_exists($this->client, 'paymentStatus')) {
             try {
                 $resp = $this->client->paymentStatus((int)$gwId);
-                if (is_object($resp)) $resp = json_decode(json_encode($resp), true);
+                if (is_object($resp)) {
+                    $json = json_encode($resp);
+                    if ($json === false) {
+                        throw new GoPayPaymentException('Failed to encode paymentStatus SDK response as JSON');
+                    }
+                    $resp = json_decode($json, true);
+                }
                 if (!is_array($resp)) {
                     throw new GoPayPaymentException('Unexpected SDK response type for paymentStatus');
                 }
@@ -497,39 +515,39 @@ final class GoPaySdkWrapper implements PaymentGatewayInterface
     {
         $lockKey = 'gopay_token_lock_' . substr(hash('sha256', $this->cacheKey), 0, 12);
         $lockToken = null;
-        try {
-            if ($this->cache instanceof LockingCacheInterface) {
-                try {
-                    $lockToken = $this->cache->acquireLock($lockKey, 10);
-                } catch (\Throwable $_) {
-                    $lockToken = null;
-                }
-            }
-
+        if ($this->cache instanceof LockingCacheInterface) {
             try {
-                $this->cache->delete($this->cacheKey);
+                $lockToken = $this->cache->acquireLock($lockKey, 10);
             } catch (\Throwable $_) {
-                try {
-                    $this->cache->set($this->cacheKey, null, 1);
-                } catch (\Throwable $_) {
-                }
+                $lockToken = null;
             }
-        } catch (\Throwable $e) {
-            // Do not throw, just log system error
-            $this->logSafe('warning', 'clearTokenCache: unexpected error', ['exception' => $e]);
-        } finally {
-            // release lock if we acquired it
-            if (!empty($lockToken) && $this->cache instanceof LockingCacheInterface) {
-                try {
-                    $this->cache->releaseLock($lockKey, $lockToken);
-                } catch (\Throwable $_) {
-                }
+        }
+
+        try {
+            $this->cache->delete($this->cacheKey);
+        } catch (\Throwable $_) {
+            try {
+                $this->cache->set($this->cacheKey, null, 1);
+            } catch (\Throwable $_) {
+            }
+        }
+
+        // release lock if we acquired it
+        if (!empty($lockToken) && $this->cache instanceof LockingCacheInterface) {
+            try {
+                $this->cache->releaseLock($lockKey, $lockToken);
+            } catch (\Throwable $_) {
             }
         }
     }
 
     /**
      * Central HTTP with retry/backoff.
+     *
+     * @param array<int,string> $headers
+     * @param array<string,mixed> $options
+     * @param array<string,mixed>|null $assocHeaders
+     * @return array{http_code: int, body: string, json: mixed}
      */
     private function doRequest(string $method, string $url, array $headers = [], ?string $body = null, array $options = [], ?array $assocHeaders = null): array
     {
@@ -566,7 +584,15 @@ final class GoPaySdkWrapper implements PaymentGatewayInterface
                 $lastEx = new GoPayHttpException('CURL error: ' . $curlErr . ' (' . $curlErrNo . ')');
                 $this->logSafe('warning', 'HTTP request failed (curl)', ['url' => $url, 'errno' => $curlErrNo, 'info' => $info, 'headers' => $this->sanitizeHeadersForLog($assocHeaders ?? [])]);
                 $backoffMs = min($backoffMs * 2, 2000);
-                usleep(($backoffMs + random_int(0, 250)) * 1000);
+                usleep((int)(($backoffMs + random_int(0, 250)) * 1000));
+                continue;
+            }
+
+            if (!is_string($resp)) {
+                $lastEx = new GoPayHttpException('Unexpected CURL response type');
+                $this->logSafe('warning', 'HTTP request failed (unexpected curl response type)', ['url' => $url, 'info' => $info, 'headers' => $this->sanitizeHeadersForLog($assocHeaders ?? [])]);
+                $backoffMs = min($backoffMs * 2, 2000);
+                usleep((int)(($backoffMs + random_int(0, 250)) * 1000));
                 continue;
             }
 
@@ -603,6 +629,9 @@ final class GoPaySdkWrapper implements PaymentGatewayInterface
      *  - 'keep_throwable' => bool when true, keep Throwable objects unchanged
      *
      * Returns sanitized copy (same type: string|array|scalar)
+     */
+    /**
+     * @param array<string,mixed> $opts
      */
     private function sanitize(mixed $data, array $opts = []): mixed
     {
@@ -687,6 +716,10 @@ final class GoPaySdkWrapper implements PaymentGatewayInterface
         return $recurse($data, null);
     }
 
+    /**
+     * @param array<string,mixed>|string $data
+     * @return array<string,mixed>|string
+     */
     private function sanitizeForLog(array|string $data): array|string
     {
         // if string, we treat as value (no key context) -> apply basic redaction+truncate
@@ -696,16 +729,27 @@ final class GoPaySdkWrapper implements PaymentGatewayInterface
         return $this->sanitize($data, ['max_string' => 200, 'keep_throwable' => false]);
     }
 
+    /**
+     * @param array<string,mixed> $context
+     * @return array<string,mixed>
+     */
     private function sanitizeContext(array $context): array
     {
         return $this->sanitize($context, ['max_string' => 200, 'keep_throwable' => true]);
     }
 
+    /**
+     * @param array<string,mixed> $assoc
+     * @return array<string,mixed>
+     */
     private function sanitizeHeadersForLog(array $assoc): array
     {
         return $this->sanitize($assoc, ['header_mode' => true, 'max_string' => 200, 'keep_throwable' => false]);
     }
 
+    /**
+     * @param array<string,mixed> $context
+     */
     private function logSafe(string $level, string $message, array $context = []): void
     {
         try {
@@ -742,4 +786,3 @@ final class GoPaySdkWrapper implements PaymentGatewayInterface
         }
     }
 }
-
